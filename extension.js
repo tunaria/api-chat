@@ -26,6 +26,29 @@ const CHAIN = /[;&|<>`(){}$@]/;
 const LAUNCHERS = new Set(['bash','sh','zsh','cmd','cmd.exe','powershell','powershell.exe','pwsh','pwsh.exe','node','python','python3','py','perl','ruby','iex','invoke-expression','env','xargs','sudo','start','start-process','wsl','git-bash']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const MODES = new Set(['default', 'acceptEdits', 'plan']);
+const MODELS = new Set(['claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+const FALLBACK_MODEL = 'claude-sonnet-5-5';
+const NEEDS_FALLBACK = new Set(['claude-opus-5-5', 'claude-fable-5-1']); // big models can be overloaded
+const ADVISOR_DESC = 'Senior advisor. Consult before committing to a plan, when stuck, when a fix touched more than one file, '
+  + 'for root-cause analysis and code review. Returns a short recommendation, not code edits.';
+const ADVISOR_PROMPT = 'You are a senior engineer acting as an advisor. Read the question you are given, then look at the relevant '
+  + 'files with Read, Glob and Grep only; never change anything. Answer with a concise recommendation (what to do and why), '
+  + 'the main risks or things that could go wrong, and anything the caller should check first. Keep it short; no code edits.';
+const ADVISOR_HINT = 'An "advisor" agent is available: consult it (Agent tool, subagent_type "advisor") for plans, reviews and hard calls; do routine execution yourself.';
+// --agents JSON for the advisor
+const advisorAgents = (model) => JSON.stringify({ advisor: { description: ADVISOR_DESC, prompt: ADVISOR_PROMPT, model, tools: ['Read', 'Glob', 'Grep'] } });
+// one-line token/cache/cost summary from a stream-json result event
+function usageLine(r) {
+  const u = r.usage || {};
+  const n = (x) => Number(x) || 0;
+  const inp = n(u.input_tokens), cr = n(u.cache_read_input_tokens), cw = n(u.cache_creation_input_tokens), out = n(u.output_tokens);
+  const totalIn = inp + cr + cw;
+  const pct = totalIn ? Math.round((cr / totalIn) * 100) : 0;
+  const k = (x) => (x >= 1000 ? (x / 1000).toFixed(1) + 'k' : String(x));
+  let s = `Tokens: ${k(totalIn)} in (${pct}% from cache, ${k(cw)} written to cache) · ${k(out)} out`;
+  if (typeof r.total_cost_usd === 'number') s += ` · cost $${r.total_cost_usd.toFixed(4)}`;
+  return s;
+}
 // tools that never get an "Always allow": each call changes files or reaches the network
 const NO_ALWAYS = new Set([...EDIT_TOOLS, 'WebFetch', 'WebSearch']);
 const cfg = () => vscode.workspace.getConfiguration('apiChat');
@@ -171,7 +194,8 @@ function openPanel(ctx) {
   }
   importTranscripts();
 
-  const prefs = Object.assign({ model: 'claude-sonnet-5-5', effort: 'high', mode: 'default', autoReads: true, ultracode: false,
+  const prefs = Object.assign({ model: String(cfg().get('defaultModel', 'claude-sonnet-5-5')),
+    advisor: cfg().get('advisor', true) !== false, advisorModel: String(cfg().get('advisorModel', 'claude-opus-5-5')), effort: 'high', mode: 'default', autoReads: true, ultracode: false,
     cwd: ws ? ws[0].uri.fsPath : os.homedir(), extraDirs: '' }, g.get(PREFS, {}));
   const sendInit = () => { post({ type: 'init', prefs: Object.assign({}, prefs, g.get(PREFS, {})), context: ctxFor(Object.assign({}, prefs, g.get(PREFS, {})).cwd) }); sendConvs(); };
   sendInit();
@@ -280,12 +304,15 @@ function openPanel(ctx) {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', m.model, '--permission-mode', mode,
       '--mcp-config', mcpFile, '--permission-prompt-tool', 'mcp__apichat__approve'];
     if (EFFORTS.has(m.effort)) args.push('--effort', m.effort);
+    if (NEEDS_FALLBACK.has(m.model)) args.push('--fallback-model', FALLBACK_MODEL);
+    const advisorOn = m.advisor !== false;
+    if (advisorOn) args.push('--agents', advisorAgents(MODELS.has(m.advisorModel) ? m.advisorModel : 'claude-opus-5-5'));
     // no --allowedTools for reads: the CLI would then allow them on any path. Reads it asks about go
     // through the bridge, which allows them only inside the working and extra folders.
     const READ_HINT = 'Reading files is pre-approved only through the Read, Glob and Grep tools. Use them for every '
       + 'look at files or folders (listing, viewing, searching), including in subagents. Do not use Bash or PowerShell '
       + 'for ls, cat, head, find, grep, dir or Get-Content: each shell command needs the person to approve it.';
-    const context = [m.autoReads ? READ_HINT : '', ctxFor(m.cwd).trim()].filter(Boolean).join(String.fromCharCode(10, 10));
+    const context = [m.autoReads ? READ_HINT : '', advisorOn ? ADVISOR_HINT : '', ctxFor(m.cwd).trim()].filter(Boolean).join(String.fromCharCode(10, 10));
     if (context) args.push('--append-system-prompt', context);
     for (const d of String(m.extraDirs || '').split(';').map((x) => x.trim()).filter(Boolean)) args.push('--add-dir', d);
     if (sessionId) args.push('--resume', sessionId);
@@ -349,6 +376,7 @@ function openPanel(ctx) {
         spent += cost; touchConv(cost);
         post({ type: 'done', final: typeof runResult.result === 'string' ? runResult.result : '',
           text: `Done (${runResult.subtype}) · this run $${cost.toFixed(3)} · panel total $${spent.toFixed(3)}` });
+        post({ type: 'sys', text: usageLine(runResult) });
       }
       post({ type: 'busy', on: false });
     });

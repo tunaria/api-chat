@@ -52,9 +52,16 @@
 </div>
 <div class="bar">
   <select id="model" title="Model">
-    <option value="claude-opus-5-5">Opus 5.5</option>
-    <option value="claude-sonnet-5-5">Sonnet 5.5</option>
-    <option value="claude-haiku-5-5">Haiku 5.5</option>
+    <option value="claude-fable-5-1">Fable 5.1 — long-horizon agents</option>
+    <option value="claude-opus-5-5">Opus 5.5 — deep reasoning</option>
+    <option value="claude-sonnet-5-5">Sonnet 5.5 — most work</option>
+    <option value="claude-haiku-5-5">Haiku 5.5 — speed</option>
+  </select>
+  <label title="Give the model a read-only advisor agent to consult for plans, reviews and hard calls"><input type="checkbox" id="advisor">Advisor</label>
+  <select id="advisorModel" title="Advisor model">
+    <option value="claude-opus-5-5">advisor: Opus 5.5</option>
+    <option value="claude-fable-5-1">advisor: Fable 5.1</option>
+    <option value="claude-sonnet-5-5">advisor: Sonnet 5.5</option>
   </select>
   <select id="effort" title="Effort">
     <option value="low">effort: low</option>
@@ -100,10 +107,10 @@
     };
     el.prepend(b);
   }
-  const prefs = () => ({ model: $('model').value, effort: $('effort').value, mode: $('mode').value, autoReads: $('autoReads').checked,
+  const prefs = () => ({ model: $('model').value, effort: $('effort').value, mode: $('mode').value, advisor: $('advisor').checked, advisorModel: $('advisorModel').value, autoReads: $('autoReads').checked,
     ultracode: $('ultracode').checked, cwd: $('cwd').value, extraDirs: $('extra').value });
   const savePrefs = () => vs.postMessage({ type: 'prefs', prefs: prefs() });
-  for (const id of ['model', 'effort', 'mode', 'autoReads', 'ultracode', 'extra']) $(id).addEventListener('change', savePrefs);
+  for (const id of ['model', 'advisor', 'advisorModel', 'effort', 'mode', 'autoReads', 'ultracode', 'extra']) $(id).addEventListener('change', savePrefs);
   $('cwd').addEventListener('change', () => { savePrefs(); vs.postMessage({ type: 'getContext', cwd: $('cwd').value }); });
   let ctxTimer;
   const saveCtx = () => { clearTimeout(ctxTimer); vs.postMessage({ type: 'setContext', cwd: $('cwd').value, text: $('ctx').value }); };
@@ -173,6 +180,7 @@
     if (m.type === 'init') {
       const p = m.prefs;
       $('model').value = p.model; $('effort').value = p.effort; $('mode').value = p.mode;
+      $('advisor').checked = p.advisor !== false; $('advisorModel').value = p.advisorModel || 'claude-opus-5-5';
       $('autoReads').checked = !!p.autoReads; $('ultracode').checked = !!p.ultracode;
       $('cwd').value = p.cwd; $('extra').value = p.extraDirs || ''; setCtx(m.context);
     }
