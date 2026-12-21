@@ -14,6 +14,7 @@ const permit = require('./permit.js');
 const { insideRoots } = permit;
 const { budgetUsd, spendArgs, hitBudget, budgetLine } = require('./spend.js');
 const costGuard = require('./cost');
+const attach = require('./attachments.js');
 
 const KEY = 'apiChat.anthropicKey';
 const PREFS = 'apiChat.prefs';
@@ -165,12 +166,14 @@ function readHistory(file) {
   for (const line of lines) {
     if (!line.trim()) continue;
     let e; try { e = JSON.parse(line); } catch { continue; }
+    if (e.isMeta) continue; // notes the CLI adds for itself, such as an image's size
     if (!e.message || (e.type !== 'user' && e.type !== 'assistant')) continue;
     const sub = !!e.isSidechain;
     const c = e.message.content;
+    const you = (t) => { const { text, names } = attach.splitFiles(t); out.push({ type: 'you', text, files: names, sub }); };
     if (e.type === 'user') {
-      if (typeof c === 'string') out.push({ type: 'you', text: c, sub });
-      else if (Array.isArray(c)) for (const p of c) if (p.type === 'text') out.push({ type: 'you', text: p.text, sub });
+      if (typeof c === 'string') you(c);
+      else if (Array.isArray(c)) for (const p of c) if (p.type === 'text') you(p.text);
     } else if (Array.isArray(c)) {
       for (const p of c) {
         if (p.type === 'text') out.push({ type: 'text', text: p.text, sub });
@@ -189,8 +192,9 @@ function openPanel(ctx, resumeId) {
     .split('{{CSP_SOURCE}}').join(panel.webview.cspSource).split('{{NONCE}}').join(nonce);
   const ws = vscode.workspace.workspaceFolders;
   let sessionId = null, proc = null, spent = 0;
+  let starting = false, closed = false; // a send that is still reading the key; the panel is gone
   const post = (m) => panel.webview.postMessage(m);
-  const entry = { panel, busy: () => !!proc, id: () => sessionId };
+  const entry = { panel, busy: () => !!proc || starting, id: () => sessionId };
   panels.add(entry);
   panel.onDidDispose(() => panels.delete(entry));
 
@@ -235,10 +239,10 @@ function openPanel(ctx, resumeId) {
           let ev; try { ev = JSON.parse(line); } catch { continue; }
           if (!cwd && ev.cwd) cwd = ev.cwd;
           if (!model && ev.message && ev.message.model) model = ev.message.model;
-          if (!title && ev.type === 'user' && ev.message) {
+          if (!title && ev.type === 'user' && !ev.isMeta && ev.message) {
             const c = ev.message.content;
             const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find((x) => x.type === 'text') || {}).text : '';
-            if (t) title = t.replace(/^ultracode:\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            if (t) { const s = attach.splitFiles(t); title = attach.titleOf(s.text, s.names); }
           }
           if (cwd && title && model) break;
         }
@@ -248,6 +252,60 @@ function openPanel(ctx, resumeId) {
     if (found.length) saveConvs(convs().concat(found));
   }
   importTranscripts();
+
+  // Attached files. The panel page knows a file by an id and a name; its path stays here, so the page
+  // cannot name a path to be read. convFiles are the paths this conversation may read without a card.
+  const files = new Map(); // waiting to be sent, by id
+  let convFiles = [];
+  const folderSetting = (name) => attach.folder(cfg().get(name, ''), 'apiChat.' + name);
+  const facts = (f) => ({ id: f.id, name: f.name, size: f.size });
+  const refuse = (ref, e) => post({ type: 'refused', ref, text: String((e && e.message) || e) });
+  const room = () => { if (files.size >= attach.MAX_FILES) throw new Error(`A message takes ${attach.MAX_FILES} files at most.`); };
+  const addFile = (f, ref, data) => {
+    f.id = crypto.randomBytes(8).toString('hex'); files.set(f.id, f);
+    post(Object.assign({ type: 'attached', ref }, facts(f), data ? { data: new Uint8Array(data) } : {}));
+  };
+  function addInPlace(file) {
+    try {
+      room();
+      const f = attach.inspect(file);
+      if (f.kind === 'bmp') { post({ type: 'convert', name: f.name, data: new Uint8Array(fs.readFileSync(file)) }); return true; }
+      addFile(f, undefined, f.kind === 'image' ? fs.readFileSync(file) : null); // the bytes are for the thumbnail
+      return true;
+    } catch (e) { refuse(undefined, e); return false; }
+  }
+  // Attach the newest screenshot. With no folder set, or none that works, the person picks one and
+  // it is remembered in their own settings. True when a picture was attached.
+  async function newestShot() {
+    const attachFrom = (dir) => {
+      const shot = attach.newestImage(dir);
+      if (!shot) throw new Error('No picture in ' + dir + '.');
+      return addInPlace(shot);
+    };
+    let dir = '';
+    try {
+      dir = folderSetting('screenshotsFolder');
+      if (dir) return attachFrom(dir);
+    } catch (e) { refuse(undefined, e); }
+    const start = [dir, path.join(os.homedir(), 'Pictures'), os.homedir()].find((d) => d && fs.existsSync(d));
+    const got = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, openLabel: 'Use this folder',
+      title: 'Which folder are your screenshots saved in?', defaultUri: start && vscode.Uri.file(start) });
+    if (!got || !got[0]) return false;
+    try {
+      await cfg().update('screenshotsFolder', got[0].fsPath, vscode.ConfigurationTarget.Global);
+      return attachFrom(got[0].fsPath);
+    } catch (e) { refuse(undefined, e); return false; }
+  }
+  function addBytes(m) {
+    try {
+      room();
+      const bytes = Buffer.from(m.data), name = String(m.name || 'file');
+      const kind = attach.check(name, bytes.length, bytes.subarray(0, 8192));
+      if (kind === 'bmp') throw new Error(`${name} could not be converted to PNG.`);
+      const file = attach.save(folderSetting('attachmentsFolder') || path.join(ctx.globalStorageUri.fsPath, 'attachments'), name, bytes);
+      addFile({ name, path: file, size: bytes.length, kind }, m.ref);
+    } catch (e) { refuse(m.ref, e); }
+  }
 
   const prefs = Object.assign({ model: String(cfg().get('defaultModel', 'claude-sonnet-5-5')),
     advisor: cfg().get('advisor', true) !== false, advisorModel: String(cfg().get('advisorModel', 'claude-opus-5-5')), effort: 'high', mode: 'default', autoReads: true, ultracode: false, budget: '', longCache: cfg().get('longCache', true) !== false,
@@ -304,6 +362,8 @@ function openPanel(ctx, resumeId) {
       if (allowCwd) loadAllows(allowCwd);
       if (run.allowAll || allowAllFor(run.roots[0])) return reply('allow');
       if (!isShell && alwaysAllow.has(a.tool_name)) return reply('allow');
+      // a file the person attached to this conversation may be looked at: that file only
+      if (attach.isAttached(a.tool_name, a.input, convFiles)) return reply('allow');
       // honor the panel's own settings when the CLI still asks (e.g. a path outside its folders)
       const fp = a.input && (a.input.file_path || a.input.notebook_path || a.input.path);
       // reads are auto-allowed only inside the working and extra folders (no path = the working folder)
@@ -331,7 +391,7 @@ function openPanel(ctx, resumeId) {
   fs.mkdirSync(path.dirname(mcpFile), { recursive: true });
 
   const denyAll = () => { const waiting = [...pending.values()]; pending.clear(); for (const f of waiting) f.done('deny'); };
-  const resetConv = () => { sessionId = null; panel.title = 'API Chat'; subTools.clear(); };
+  const resetConv = () => { sessionId = null; panel.title = 'API Chat'; subTools.clear(); convFiles = []; };
   const busyMsg = () => post({ type: 'sys', text: 'Still running; press Stop first.' });
 
   let handle = null;
@@ -362,11 +422,26 @@ function openPanel(ctx, resumeId) {
       if (m.text && m.text.trim()) all[m.cwd] = m.text; else delete all[m.cwd];
       await g.update(CTX, all); sendGuard(); return;
     }
-    if (m.type === 'new') { if (proc) return busyMsg(); resetConv(); post({ type: 'clear' }); post({ type: 'sys', text: 'New conversation.' }); sendConvs(); sendGuard(); return; }
+    if (m.type === 'attach') { addBytes(m); return; }
+    if (m.type === 'detach') { files.delete(m.id); return; } // the file itself is left alone
+    if (m.type === 'pickFiles') {
+      // the page holds a send back until it hears 'picked', so it is always told
+      try {
+        const got = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Attach', title: 'Attach to API Chat' });
+        for (const uri of got || []) addInPlace(uri.fsPath);
+      } finally { post({ type: 'picked' }); }
+      return;
+    }
+    if (m.type === 'newestShot') {
+      let ok = false;
+      try { ok = await newestShot(); } finally { post({ type: 'picked', ok }); } // ok clears an earlier reason
+      return;
+    }
+    if (m.type === 'new') { if (proc || starting) return busyMsg(); resetConv(); post({ type: 'clear' }); post({ type: 'sys', text: 'New conversation.' }); sendConvs(); sendGuard(); return; }
     if (m.type === 'pick') {
-      if (proc) return busyMsg();
+      if (proc || starting) return busyMsg();
       const c = convs().find((x) => x.id === m.id); if (!c) return;
-      resetConv(); sessionId = c.id; loadAllows(c.cwd);
+      resetConv(); sessionId = c.id; convFiles = c.files || []; loadAllows(c.cwd);
       // prefixes saved with a conversation by earlier versions move to its folder, once
       if (c.prefixes && c.prefixes.length) {
         changeAllows({ addPrefixes: c.prefixes });
@@ -387,16 +462,26 @@ function openPanel(ctx, resumeId) {
       sendConvs(); return;
     }
     if (m.type !== 'send') return;
-    if (proc) { busyMsg(); return; }
+    // a send that did not start a run: the page keeps, or gets back, the message and its files
+    const failed = (why, started) => post({ type: 'sendFailed', started: !!started, text: why, prompt: m.text, files: sent.map(facts) });
+    const sent = (m.files || []).map((id) => files.get(id)).filter(Boolean);
+    if (proc || starting) { failed('Still running; press Stop first.'); return; }
     loadAllows(m.cwd);
-    const key = await getKey(ctx, false);
-    if (!key) { post({ type: 'sys', text: 'No API key set.' }); return; }
+    let key;
+    starting = true;
+    try { key = await getKey(ctx, false); } catch (e) { failed('The API key could not be read: ' + e); return; } finally { starting = false; }
+    if (closed) return;
+    if (!key) { failed('No API key set.'); return; }
+    for (const f of sent) {
+      try { f.size = fs.statSync(f.path).size; } catch { failed(`${f.name} is no longer there. Remove it or attach it again.`); return; }
+    }
+    const names = sent.map((f) => f.name), prompt = attach.withFiles(m.text, sent);
 
-    fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { apichat: {
+    try { fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { apichat: {
       command: process.execPath,
       args: [path.join(ctx.extensionPath, 'permission-mcp.js')],
       env: { ELECTRON_RUN_AS_NODE: '1', API_CHAT_PORT: String(server.address().port), API_CHAT_TOKEN: token },
-    } } }));
+    } } })); } catch (e) { failed('The permission settings could not be saved: ' + e); return; }
 
     const mode = permit.MODES.has(m.mode) ? m.mode : 'default';
     const allowAll = allowAllFor(m.cwd);
@@ -428,14 +513,18 @@ function openPanel(ctx, resumeId) {
       CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(Number.isFinite(ceiling) && ceiling > 0 ? Math.floor(ceiling) : 0) };
     const redact = redactor(key);
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
-    const firstPrompt = m.text, runCwd = m.cwd, runModel = m.model;
+    const firstTitle = attach.titleOf(m.text, names), runCwd = m.cwd, runModel = m.model;
     const resumed = !!sessionId, before = conv();
     const runBase = guardCur(m);
+    post({ type: 'accepted', text: m.text, files: names });
     if (before) {
       for (const t of costGuard.guardNotes(before.base || { model: before.model }, runBase, before.ctx || 0, longCache)) post({ type: 'sys', text: t });
       const cs = costGuard.cacheState({ lastAt: before.lastAt, tokens: before.ctx, model: before.model, longCache: before.longCache !== false, nextLong: longCache });
       if (cs && Date.now() > cs.until) post({ type: 'sys', text: cs.cold });
     }
+    const filesBefore = convFiles;
+    convFiles = convFiles.concat(sent.map((f) => f.path)); for (const f of sent) files.delete(f.id);
+    const giveBack = (e) => { convFiles = filesBefore; for (const f of sent) files.set(f.id, f); post({ type: 'err', text: spawnErr(e) }); failed('', true); };
     run = { mode, autoReads: !!m.autoReads, allowAll,
       roots: [m.cwd, ...String(m.extraDirs || '').split(';').map((x) => x.trim()).filter(Boolean)] };
     const exe = findClaude();
@@ -443,16 +532,17 @@ function openPanel(ctx, resumeId) {
       ? `Claude CLI not found (${exe}). Install the Claude Code extension or the claude CLI, or set apiChat.claudePath to the claude executable.`
       : redact(e));
     try { proc = cp.spawn(exe, args, { cwd: runCwd, env, windowsHide: true }); }
-    catch (e) { proc = null; post({ type: 'err', text: spawnErr(e) }); return; }
+    catch (e) { proc = null; giveBack(e); return; }
+    const child = proc;
     proc.stdin.on('error', () => {}); // ENOENT also surfaces here; reported by proc 'error'
-    proc.stdin.end(m.ultracode ? 'ultracode: ' + m.text : m.text);
+    proc.stdin.end(m.ultracode ? 'ultracode: ' + prompt : prompt);
     post({ type: 'busy', on: true });
 
     const touchConv = (cost) => {
       if (!sessionId) return;
       const list = convs(); let c = list.find((x) => x.id === sessionId);
-      if (!c) { c = { id: sessionId, title: firstPrompt.replace(/\s+/g, ' ').trim().slice(0, 60), cwd: runCwd, model: runModel, updated: Date.now(), cost: 0, base: runBase }; list.push(c); }
-      c.updated = Date.now(); c.model = runModel; c.base = runBase; c.cost = (c.cost || 0) + (cost || 0);
+      if (!c) { c = { id: sessionId, title: firstTitle, cwd: runCwd, model: runModel, updated: Date.now(), cost: 0, base: runBase }; list.push(c); }
+      c.updated = Date.now(); c.model = runModel; c.base = runBase; if (convFiles.length) c.files = convFiles; c.cost = (c.cost || 0) + (cost || 0);
       saveConvs(list); sendConvs(); panel.title = 'API Chat: ' + c.title;
     };
 
@@ -512,9 +602,12 @@ function openPanel(ctx, resumeId) {
       }
       post({ type: 'busy', on: false });
     });
-    proc.on('error', (e) => { proc = null; post({ type: 'err', text: spawnErr(e) }); post({ type: 'busy', on: false }); });
+    proc.on('error', (e) => {
+      proc = null; post({ type: 'busy', on: false });
+      if (child.pid) post({ type: 'err', text: spawnErr(e) }); else giveBack(e); // no pid: it never started
+    });
   });
-  panel.onDidDispose(() => { denyAll(); if (proc) proc.kill(); server.close(); try { fs.unlinkSync(mcpFile); } catch { /* never written */ } });
+  panel.onDidDispose(() => { closed = true; denyAll(); if (proc) proc.kill(); server.close(); try { fs.unlinkSync(mcpFile); } catch { /* never written */ } });
 }
 
 module.exports = { activate, deactivate() {} };

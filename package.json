@@ -94,6 +94,18 @@
           "minimum": 0,
           "markdownDescription": "How long (ms) a print-mode run waits for background tasks (subagents, long commands) before exiting. `0` = no ceiling: wait however long they take. Sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` for the CLI."
         },
+        "apiChat.attachmentsFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Folder where pasted and dropped files are saved so Claude can open them: a full path, or one that starts with `~/` for your home folder. Empty uses `attachments` in the extension's own storage. Nothing in it is deleted automatically."
+        },
+        "apiChat.screenshotsFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Folder your screenshots are saved in, for the button that attaches the newest one: a full path, or one that starts with `~/` for your home folder. When empty, the button asks you to choose a folder and saves it here."
+        },
         "apiChat.showEvents": {
           "type": "string",
           "default": "problems",

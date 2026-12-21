@@ -47,6 +47,16 @@
   .turn:last-child { border-bottom: 0; }
   .who { font-size: 0.92em; font-weight: 600; margin-bottom: 2px; }
   .said { margin: 0 0 10px; white-space: pre-wrap; }
+  .sent { margin: -6px 0 10px; font-size: 0.92em; color: var(--vscode-descriptionForeground); }
+  /* files waiting to be sent */
+  #files { display: flex; flex-wrap: wrap; gap: 4px; }
+  #files:not(:empty) { margin: 2px 6px 6px; }
+  .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 2px 2px 2px 6px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+  .file img { height: 32px; max-width: 64px; object-fit: contain; }
+  .file .grow { max-width: 26ch; }
+  #fileNote { color: var(--vscode-errorForeground); overflow-wrap: anywhere; }
+  #fileNote:not(:empty) { margin: 0 10px 6px; }
+  body.drop #box { outline: 2px dashed var(--vscode-focusBorder); outline-offset: -2px; }
   .bot { position: relative; margin: 0 0 8px; padding-right: 26px; max-width: 72ch; white-space: pre-wrap; }
   .bot .copy { position: absolute; top: -2px; right: 0; color: var(--vscode-descriptionForeground); }
   .bot .copy:hover, .bot .copy:focus-visible { color: var(--vscode-foreground); }
@@ -114,6 +124,8 @@
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></symbol>
   <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 16 16"><path d="m13 7.5-5.2 5.2a3 3 0 0 1-4.3-4.3l5.6-5.6a2 2 0 0 1 2.9 2.9L6.5 11.200a1 1 0 0 1-1.4-1.400L10 5"/></symbol>
+  <symbol id="i-shot" viewBox="0 0 16 16"><path d="M2 4.500h2.500L6 3h4l1.5 1.500H14V13H2z"/><circle cx="8" cy="8.5" r="2.3"/></symbol>
   <symbol id="i-x" viewBox="0 0 16 16"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></symbol>
   <symbol id="i-copy" viewBox="0 0 16 16"><path d="M6 6h7v7.5H6zM3 10.5V2.5h7"/></symbol>
 </svg>
@@ -137,6 +149,8 @@
   </div>
 </details>
 <div id="box">
+  <div id="files" role="group" aria-label="Attached files"></div>
+  <div id="fileNote" role="alert"></div>
   <textarea id="text" aria-label="Prompt" placeholder="Ask something (Ctrl+Enter sends)"></textarea>
   <div id="opts">
     <select id="model" title="Model" aria-label="Model">
@@ -172,7 +186,7 @@
         <label title="Keep this conversation's prompt cache for 1 hour, not 5 minutes. A cache write then costs 2x input, not 1.25x. A send 5 to 60 minutes after the last reads the cache and does not write it again."><input type="checkbox" id="longCache">Long cache</label>
       </div>
     </details>
-    <span id="go"><button id="send">Send</button><button id="stop" class="sec" hidden>Stop</button></span>
+    <span id="go"><button id="shot" class="bare" title="Attach the newest screenshot (the first time, you choose the folder)" aria-label="Attach the newest screenshot"><svg class="icon" aria-hidden="true"><use href="#i-shot"/></svg></button><button id="clip" class="bare" title="Attach files (or paste a screenshot, or drop files here while holding Shift)" aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button><button id="send">Send</button><button id="stop" class="sec" hidden>Stop</button></span>
   </div>
 </div>
 <script nonce="{{NONCE}}">
@@ -199,9 +213,9 @@
 
   // The log is grouped by turn: your message, one Activity fold for what the run did, then the answers and the cost.
   let turn = null, busy = false, allowed = 0, budgetDefault = 0;
-  function newTurn(text) {
+  function newTurn(text, files) {
     const box = el('section', 'turn');
-    if (text !== undefined) { box.appendChild(el('div', 'who', 'You')); box.appendChild(el('p', 'said', text)); }
+    if (text !== undefined) { box.appendChild(el('div', 'who', 'You')); if (text || !(files && files.length)) box.appendChild(el('p', 'said', text)); if (files && files.length) box.appendChild(el('p', text ? 'sent' : 'said', 'Attached: ' + files.join(', '))); }
     log.appendChild(box);
     turn = { box, tools: 0, subs: 0, warns: 0, ended: false, touched: false };
     return turn;
@@ -247,7 +261,7 @@
     return key ? text.slice(0, i) + ' ' + input[key] : text;
   }
   function show(m) {
-    if (m.type === 'you') { if (m.sub) row('subagent', m.text, true); else newTurn(m.text); }
+    if (m.type === 'you') { if (m.sub) row('subagent', m.text, true); else newTurn(m.text, m.files); }
     else if (m.type === 'text') { if (m.sub) row('subagent', m.text, true); else bot(m.text); }
     else if (m.type === 'tool') {
       const t = cur(), text = String(m.text);
@@ -296,11 +310,87 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('more').open) { $('more').open = false; $('moreSum').focus(); } });
 
   function send() {
-    const text = $('text').value.trim(); if (!text || busy) return;
-    saveCtx();
-    newTurn(text); toEnd(); $('text').value = '';
-    vs.postMessage(Object.assign({ type: 'send', text }, prefs()));
+    const text = $('text').value.trim(); if ((!text && !files.size) || busy || sending) return;
+    // files still being read go with this message, so it waits for them
+    if (waiting()) { sendLater = true; note('Waiting for the files to be read.'); return; }
+    sendLater = false; note(''); saveCtx(); setSending(true);
+    // the box is cleared once the extension has accepted the message, so a refused one is not lost
+    vs.postMessage(Object.assign({ type: 'send', text, files: [...files.values()].map((f) => f.id) }, prefs()));
   }
+
+  // Files waiting to be sent. The page has a file's bytes or its name; the extension keeps the path.
+  const files = new Map(); // by the page's own reference: { id once accepted, name, size, thumb }
+  const IN_PANEL_LIMIT = 30 * 1048576;
+  let sending = false, sendLater = false, picking = false, refs = 0;
+  const waiting = () => picking || [...files.values()].some((f) => !f.id); // picking: the extension is still choosing or reading
+  const note = (text) => { $('fileNote').textContent = text; };
+  const sizeOf = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  function setSending(on) {
+    sending = on; $('text').readOnly = on;
+    for (const id of ['send', 'clip', 'shot']) $(id).disabled = on;
+    if (!busy) for (const id of ['conv', 'new']) $(id).disabled = on;
+    drawFiles();
+  }
+  function drawFiles() {
+    const box = $('files'); box.textContent = '';
+    for (const [ref, f] of files) {
+      const c = el('span', 'file');
+      if (f.thumb) { const i = el('img'); i.src = f.thumb; i.alt = ''; c.appendChild(i); }
+      const n = el('span', 'grow', f.name); n.title = f.name; c.appendChild(n);
+      c.appendChild(el('span', 'muted', f.id ? sizeOf(f.size) : 'reading'));
+      const x = el('button', 'bare'); x.title = 'Remove ' + f.name; x.setAttribute('aria-label', 'Remove ' + f.name); x.disabled = sending; x.appendChild(icon('x', 'small'));
+      x.onclick = () => { files.delete(ref); if (f.id) vs.postMessage({ type: 'detach', id: f.id }); drawFiles(); $('text').focus(); readyToSend(); };
+      c.appendChild(x); box.appendChild(c);
+    }
+  }
+  const readyToSend = () => { if (sendLater && !waiting()) { sendLater = false; note(''); send(); } };
+  // draw a picture onto a canvas, no taller than max when max is given
+  async function canvasOf(blob, max) {
+    const b = await createImageBitmap(blob), k = max ? Math.min(1, max / b.height) : 1;
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(b.width * k)); c.height = Math.max(1, Math.round(b.height * k));
+    c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); b.close(); return c;
+  }
+  const thumb = (f, blob) => canvasOf(blob, 64).then((c) => { f.thumb = c.toDataURL('image/png'); drawFiles(); }, () => {}); // no thumbnail is fine
+  async function addBlob(blob, name) {
+    const ref = 'r' + (++refs), f = { name, size: blob.size };
+    if (blob.size > IN_PANEL_LIMIT) { note(name + ' is ' + sizeOf(blob.size) + '; pasted and dropped files stop at 30 MB. Use the paperclip, which has no limit for text files.'); return; }
+    files.set(ref, f); drawFiles();
+    try {
+      if (/\.bmp$/i.test(name) || blob.type === 'image/bmp') {
+        const c = await canvasOf(blob); blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        f.name = name = name.replace(/\.bmp$/i, '') + '.png';
+      }
+      const data = new Uint8Array(await blob.arrayBuffer());
+      if (!files.has(ref)) return; // removed while it was being read
+      if (/\.(png|jpe?g|gif|webp)$/i.test(name)) thumb(f, blob);
+      vs.postMessage({ type: 'attach', ref, name, data });
+    } catch { files.delete(ref); sendLater = false; drawFiles(); note(name + ' could not be read. If it is a folder, attach the files inside it.'); }
+  }
+  function attached(m) {
+    const ref = m.ref || m.id, f = m.ref ? files.get(m.ref) : { name: m.name };
+    if (!f) { vs.postMessage({ type: 'detach', id: m.id }); return; } // removed before the answer came
+    f.id = m.id; f.size = m.size; files.set(ref, f); drawFiles();
+    if (m.data) thumb(f, new Blob([m.data]));
+    readyToSend();
+  }
+  const pick = (m) => { if (picking) return; picking = true; note(''); vs.postMessage(m); };
+  $('clip').onclick = () => pick({ type: 'pickFiles' });
+  $('shot').onclick = () => pick({ type: 'newestShot' });
+  $('text').addEventListener('paste', (e) => {
+    const got = [...e.clipboardData.files];
+    if (!got.length || e.clipboardData.getData('text/plain')) return; // Excel and Word put a picture beside the text: paste the text
+    e.preventDefault(); if (sending) return;
+    note(''); for (const f of got) addBlob(f, f.name || 'image.png');
+  });
+  document.addEventListener('dragover', (e) => { if (![...e.dataTransfer.types].some((t) => t === 'Files' || t.includes('uri-list'))) return; e.preventDefault(); document.body.classList.add('drop'); });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+  document.addEventListener('drop', (e) => {
+    document.body.classList.remove('drop');
+    const got = [...e.dataTransfer.files];
+    if (!got.length) { if ([...e.dataTransfer.types].some((t) => t.includes('uri-list'))) { e.preventDefault(); note('Files from the editor cannot be dropped here. Use the paperclip.'); } return; }
+    e.preventDefault(); if (sending) return;
+    note(''); for (const f of got) addBlob(f, f.name);
+  });
   // One slim line for each waiting request. It opens to the full input, and starts open whenever the
   // line cannot show everything that would be approved.
   const cards = new Map(); // permission cards still waiting, by request id
@@ -380,6 +470,7 @@
     turn.when.textContent = s;
   }
   function setBusy(on) {
+    if (on) setSending(false);
     busy = on; clearInterval(tick);
     $('send').hidden = on; $('stop').hidden = !on; $('conv').disabled = on; $('new').disabled = on;
     if (on) {
@@ -411,9 +502,21 @@
     else if (m.type === 'guard') { guard = m; hint(); }
     else if (m.type === 'context') setCtx(m.text);
     else if (m.type === 'resumed') { if (m.cwd) $('cwd').value = m.cwd; if (m.model) $('model').value = m.model; setCtx(m.context); savePrefs(); }
-    else if (m.type === 'clear') { log.textContent = ''; turn = null; }
+    else if (m.type === 'clear') { sendLater = false; note(''); log.textContent = ''; turn = null; }
     else if (m.type === 'busy') setBusy(!!m.on);
     else if (m.type === 'ask') ask(m);
+    else if (m.type === 'attached') attached(m);
+    else if (m.type === 'refused') { if (m.ref) files.delete(m.ref); sendLater = false; drawFiles(); note(m.text); }
+    else if (m.type === 'convert') addBlob(new Blob([m.data], { type: 'image/bmp' }), m.name);
+    else if (m.type === 'picked') { picking = false; if (m.ok && !sendLater) note(''); readyToSend(); }
+    else if (m.type === 'accepted') { files.clear(); $('text').value = ''; setSending(false); newTurn(m.text, m.files); toEnd(); }
+    else if (m.type === 'sendFailed') {
+      if (m.started) { // the box was cleared: put the message back, ahead of anything typed since
+        $('text').value = [m.prompt, $('text').value].filter(Boolean).join('\n');
+        for (const f of m.files) files.set(f.id, f);
+      }
+      setSending(false); note(m.text); $('text').focus();
+    }
     else if (m.type === 'answered') { const c = cards.get(m.id); if (c) { cards.delete(m.id); c.d.remove(); show({ type: 'sys', text: (m.why ? 'Allowed (' + m.why + '): ' : 'Allowed by an Always rule: ') + c.tool }); status(); } }
     else if (m.type === 'allowAll') { $('allowAll').checked = !!m.on; where(); }
     else show(m);

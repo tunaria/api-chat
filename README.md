@@ -58,6 +58,19 @@ panel total. The key is redacted from anything the CLI prints.
 - Model, effort and permission mode sit under the prompt. Advisor, auto-allowed reads and Ultracode
   are under **More**, which shows how many are on. Send becomes Stop while a run is going.
 
+## Attaching files
+
+Paste a screenshot into the prompt, drop files on the panel (hold Shift while dropping, or the editor opens them), or use the paperclip. Each file shows above the prompt until you send; files can be sent without any text.
+
+- Images (PNG, JPEG, GIF, WebP; BMP is converted to PNG) up to 10 MB, PDFs up to 30 MB, and text files such as logs and code. Ten files a message.
+- Text files picked with the paperclip have no size limit. Claude is told to search a large one, not to read all of it. Pasted and dropped files stop at 30 MB.
+- Files dragged from the editor's own file tree may not reach the panel; use the paperclip.
+- Picked files are used where they are. Pasted and dropped ones, and the PNG made from a BMP, are saved in `apiChat.attachmentsFolder`. Nothing is deleted automatically, and removing a file from the prompt leaves it on disk.
+- Attaching a file lets Claude read and search that one file without a permission card, for that conversation. Any other tool on it follows your usual permissions.
+- The camera button attaches your newest screenshot. The first time, it asks which folder they are saved in and remembers it in `apiChat.screenshotsFolder`.
+- Both folder settings take a full path, or one that starts with `~/` for your home folder.
+- Claude opens the files itself, so images and long files use tokens like any other read. On Windows, PDFs over 10 pages need `pdftoppm` installed.
+
 ## Spend guard
 
 - **Budget** is the most one run (one send) may spend, in USD. The run ends when it gets there and

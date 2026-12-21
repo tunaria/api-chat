@@ -36,7 +36,7 @@ for (const m of script.matchAll(/icon\('([^']+)'/g)) assert.ok(ids.has('i-' + m[
 
 // every message the panel sends is one the extension answers
 const sent = new Set([...script.matchAll(/\{ type: '([A-Za-z]+)'/g)].map((m) => m[1]));
-for (const t of ['ready', 'send', 'stop', 'answer', 'prefs', 'new', 'pick', 'delete', 'removeAllow', 'getContext', 'setContext']) assert.ok(sent.has(t), 'panel no longer sends ' + t);
+for (const t of ['ready', 'send', 'stop', 'answer', 'prefs', 'new', 'pick', 'delete', 'removeAllow', 'getContext', 'setContext', 'attach', 'detach', 'pickFiles', 'newestShot']) assert.ok(sent.has(t), 'panel no longer sends ' + t);
 for (const t of sent) if (t !== 'sys') assert.ok(ext.includes(`m.type === '${t}'`) || ext.includes(`m.type !== '${t}'`), 'extension does not handle ' + t);
 
 // every message the extension posts has a branch in the panel, or falls to the log

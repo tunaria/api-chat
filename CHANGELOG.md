@@ -4,6 +4,17 @@ Changes compared to the original API Chat (tunaria/api-chat, main at 42f11cb, ve
 
 Across the changes, package.json `files` ships every root `.js` file (`*.js`) and an `npm test` script runs `test/run.js`.
 
+## Attach screenshots and files
+
+- Paste, drop or pick images, PDFs and text files; they show above the prompt and are named in it for Claude to open.
+- Read and Grep on exactly an attached file need no permission card in that conversation.
+- A button attaches the newest screenshot. It asks for the folder on first use and saves it.
+- New settings `apiChat.attachmentsFolder` and `apiChat.screenshotsFolder`: full paths, or `~/` for the home folder.
+- A message that could not be sent is no longer lost: the prompt and its files stay, or come back if the CLI does not start.
+- Two quick sends can no longer start two runs, and closing the panel while the key is being read starts none.
+- Reopened conversations no longer show the CLI's own notes as messages from you.
+- Tests: `test/attachments.test.js`.
+
 ## Per-run spend cap and Workflow gate
 
 - New setting `apiChat.maxBudgetUsd` (default 2, 0 = no cap) and a Budget field in the panel, passed to the CLI as `--max-budget-usd`.
